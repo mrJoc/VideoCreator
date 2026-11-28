@@ -67,3 +67,22 @@ Drop your own royalty-free `.mp3` / `.wav` tracks (e.g., from YouTube Studio Aud
 - `assets/music/mystery/`
 - `assets/music/calm/`
 - `assets/music/outro/`
+
+---
+
+## Automated Daily YouTube Publisher (`5 Shorts + 1 Long / Day`)
+Run `auto_publisher.py` to automatically fetch trending Indian topics, generate scripts, voiceovers, weather-FX videos, thumbnails, SEO metadata (title, description, tags, hashtags), and upload to YouTube as **Private** (fits within YouTube's free 10,000 units/day quota):
+
+1. In Google Cloud Console, enable **YouTube Data API v3**, create an **OAuth Desktop App** credential, and save it as `client_secret.json` in the project root.
+2. Run 1-time authentication:
+   ```bash
+   python auto_publisher.py --auth-only
+   ```
+3. Test locally without uploading (`--dry-run`):
+   ```bash
+   python auto_publisher.py --shorts 1 --long 0 --dry-run
+   ```
+4. Run full daily batch (`5 Shorts + 1 Long`, uploaded as `private`):
+   ```bash
+   python auto_publisher.py --shorts 5 --long 1
+   ```
