@@ -1,0 +1,242 @@
+import io
+import os
+import random
+import re
+import urllib.parse
+from typing import List
+import requests
+from PIL import Image, ImageDraw
+import config
+from engine import comfyui_client
+
+_HTTP_HEADERS = {"User-Agent": "LocalAIVideoStudio/1.0"}
+
+
+def _extract_search_keywords(prompt: str, max_words: int = 5) -> str:
+    """Extract clean, high-signal English keywords from a visual prompt for image/video search."""
+    stop_words = {
+        "a", "an", "the", "in", "on", "at", "of", "with", "and", "or", "for", "to", "from",
+        "is", "are", "was", "were", "cinematic", "scene", "shot", "angle", "lighting",
+        "widescreen", "vertical", "portrait", "framing", "high", "detail", "detailed",
+        "camera", "soft", "dramatic", "atmosphere", "atmospheric", "16", "9", "ultra",
+    }
+    words = re.findall(r"[a-zA-Z]{3,}", (prompt or "").lower())
+    keywords = [w for w in words if w not in stop_words]
+    if not keywords:
+        return "nature landscape"
+    return " ".join(keywords[:max_words])
+
+
+def _fit_image_to_resolution(img: Image.Image, width: int, height: int) -> Image.Image:
+    """Center-crop and resize an image cleanly to exact target (width, height)."""
+    img = img.convert("RGB")
+    src_w, src_h = img.size
+    target_ratio = width / float(height)
+    src_ratio = src_w / float(src_h)
+
+    if src_ratio > target_ratio:
+        new_w = int(src_h * target_ratio)
+        left = (src_w - new_w) // 2
+        img = img.crop((left, 0, left + new_w, src_h))
+    elif src_ratio < target_ratio:
+        new_h = int(src_w / target_ratio)
+        top = (src_h - new_h) // 2
+        img = img.crop((0, top, src_w, top + new_h))
+
+    return img.resize((width, height), Image.Resampling.LANCZOS)
+
+
+def _create_fallback_image(width: int, height: int, scene_index: int) -> Image.Image:
+    """Generate a rich cinematic gradient + bokeh fallback image if completely offline."""
+    img = Image.new("RGB", (width, height), (24, 32, 54))
+    draw = ImageDraw.Draw(img)
+    for y in range(height):
+        ratio = y / float(max(1, height - 1))
+        r = int(24 + 55 * ratio)
+        g = int(32 + 35 * ratio)
+        b = int(54 + 65 * ratio)
+        draw.line([(0, y), (width, y)], fill=(r, g, b))
+
+    rng = random.Random(scene_index + 101)
+    for _ in range(12):
+        cx = rng.randint(0, width)
+        cy = rng.randint(0, height)
+        rad = rng.randint(40, 160)
+        color = (rng.randint(80, 180), rng.randint(70, 150), rng.randint(120, 220))
+        draw.ellipse((cx - rad, cy - rad, cx + rad, cy + rad), outline=color, width=2)
+    return img
+
+
+def _download_image_to_path(url: str, width: int, height: int, out_path: str, timeout: int = 18) -> bool:
+    try:
+        resp = requests.get(url, headers=_HTTP_HEADERS, timeout=timeout, allow_redirects=True)
+        ctype = resp.headers.get("content-type", "").lower()
+        if resp.status_code == 200 and "image" in ctype and len(resp.content) > 5000:
+            img = Image.open(io.BytesIO(resp.content))
+            fitted = _fit_image_to_resolution(img, width, height)
+            fitted.save(out_path, format="JPEG", quality=92)
+            return True
+    except Exception:
+        pass
+    return False
+
+
+def _fetch_openverse_image(query: str, width: int, height: int, scene_index: int, out_path: str) -> bool:
+    try:
+        resp = requests.get(
+            "https://api.openverse.org/v1/images/",
+            params={"q": query, "page_size": 5},
+            headers=_HTTP_HEADERS,
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            results = resp.json().get("results", [])
+            if results:
+                pick = results[scene_index % len(results)]
+                img_url = pick.get("url")
+                if img_url and _download_image_to_path(img_url, width, height, out_path):
+                    return True
+    except Exception:
+        pass
+    return False
+
+
+def _fetch_wikimedia_image(query: str, width: int, height: int, scene_index: int, out_path: str) -> bool:
+    try:
+        resp = requests.get(
+            "https://commons.wikimedia.org/w/api.php",
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrnamespace": 6,
+                "gsrlimit": 5,
+                "prop": "imageinfo",
+                "iiprop": "url|mime",
+                "format": "json",
+            },
+            headers=_HTTP_HEADERS,
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            pages = list((resp.json().get("query", {}).get("pages", {}) or {}).values())
+            for offset in range(len(pages)):
+                page = pages[(scene_index + offset) % len(pages)]
+                info = (page.get("imageinfo") or [{}])[0]
+                mime = info.get("mime", "").lower()
+                img_url = info.get("url", "")
+                if img_url and ("jpeg" in mime or "png" in mime or "webp" in mime):
+                    if _download_image_to_path(img_url, width, height, out_path):
+                        return True
+    except Exception:
+        pass
+    return False
+
+
+def _fetch_pexels_video(query: str, pexels_api_key: str, width: int, height: int, scene_index: int, out_mp4: str) -> bool:
+    clean_key = (pexels_api_key or "").strip() or os.environ.get("PEXELS_API_KEY", "").strip()
+    if not clean_key:
+        raise ValueError("Pexels API Key is required for Pexels Free HD Stock Videos (get a free key at pexels.com/api).")
+
+    orientation = "portrait" if height > width else "landscape"
+    try:
+        resp = requests.get(
+            "https://api.pexels.com/videos/search",
+            params={"query": query, "orientation": orientation, "per_page": 5},
+            headers={"Authorization": clean_key, "User-Agent": _HTTP_HEADERS["User-Agent"]},
+            timeout=15,
+        )
+        if resp.status_code == 401:
+            raise PermissionError("Invalid Pexels API Key (401).")
+        if resp.status_code == 200:
+            videos = resp.json().get("videos", [])
+            if videos:
+                vid = videos[scene_index % len(videos)]
+                files = vid.get("video_files", [])
+                # Prefer HD mp4
+                mp4_files = [f for f in files if f.get("file_type") == "video/mp4" and f.get("link")]
+                mp4_files.sort(key=lambda f: abs((f.get("width") or 0) - width))
+                if mp4_files:
+                    dl = requests.get(mp4_files[0]["link"], timeout=45)
+                    if dl.status_code == 200 and len(dl.content) > 10000:
+                        with open(out_mp4, "wb") as f:
+                            f.write(dl.content)
+                        return True
+    except (ValueError, PermissionError):
+        raise
+    except Exception:
+        pass
+    return False
+
+
+def _fetch_script_matched_image(prompt: str, width: int, height: int, scene_index: int, out_path: str) -> str:
+    keywords = _extract_search_keywords(prompt, max_words=4)
+    encoded_prompt = urllib.parse.quote(prompt, safe="")
+    seed = random.randint(1, 999999)
+
+    # 1. Try Pollinations AI Image
+    pollinations_url = (
+        f"{config.POLLINATIONS_IMAGE_URL.format(prompt=encoded_prompt)}"
+        f"?width={width}&height={height}&seed={seed}&nologo=true"
+    )
+    if _download_image_to_path(pollinations_url, width, height, out_path, timeout=16):
+        return out_path
+
+    # 2. Try Openverse Free Script-Matched Image Search (exact keywords)
+    if _fetch_openverse_image(keywords, width, height, scene_index, out_path):
+        return out_path
+
+    # 3. Try Wikimedia Commons Free Script-Matched Image Search
+    if _fetch_wikimedia_image(keywords, width, height, scene_index, out_path):
+        return out_path
+
+    # 4. Fallback to Picsum -> Stylized Bokeh
+    if _download_image_to_path(f"https://picsum.photos/{width}/{height}?random={seed}", width, height, out_path, timeout=12):
+        return out_path
+
+    fallback = _create_fallback_image(width, height, scene_index)
+    fallback.save(out_path, format="JPEG", quality=90)
+    return out_path
+
+
+def generate_visuals(
+    scenes: List[dict],
+    video_format: str,
+    visual_engine: str,
+    temp_dir: str,
+    pexels_api_key: str = "",
+) -> List[str]:
+    """
+    Generate or fetch script-matched visual assets for each scene:
+    - Smart Script-Matched Visuals: Pollinations AI -> Openverse -> Wikimedia Commons
+    - Pexels Free HD Stock Videos: Real MP4 clips matching each scene's keywords
+    - Local ComfyUI Text-to-Video: LTX-Video / Wan 2.1
+    """
+    os.makedirs(temp_dir, exist_ok=True)
+    width, height = config.RESOLUTIONS[video_format]
+    visual_paths: List[str] = []
+
+    use_comfy = "ComfyUI" in (visual_engine or "")
+    use_pexels = "Pexels" in (visual_engine or "")
+
+    for idx, scene in enumerate(scenes):
+        prompt = scene["visual_prompt"]
+        if use_comfy:
+            base_out = os.path.join(temp_dir, f"scene_{idx + 1}")
+            actual_path = comfyui_client.generate_video_for_scene(prompt, width, height, base_out)
+            visual_paths.append(actual_path)
+        elif use_pexels:
+            keywords = _extract_search_keywords(prompt, max_words=3)
+            out_mp4 = os.path.join(temp_dir, f"scene_{idx + 1}.mp4")
+            if _fetch_pexels_video(keywords, pexels_api_key, width, height, idx, out_mp4):
+                visual_paths.append(out_mp4)
+            else:
+                out_jpg = os.path.join(temp_dir, f"scene_{idx + 1}.jpg")
+                _fetch_script_matched_image(prompt, width, height, idx, out_jpg)
+                visual_paths.append(out_jpg)
+        else:
+            out_path = os.path.join(temp_dir, f"scene_{idx + 1}.jpg")
+            _fetch_script_matched_image(prompt, width, height, idx, out_path)
+            visual_paths.append(out_path)
+
+    return visual_paths
