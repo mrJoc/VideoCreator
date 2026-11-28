@@ -157,10 +157,12 @@ def get_background_music_track(
     duration_sec: float,
     temp_dir: str,
     uploaded_music_path: Optional[str] = None,
+    scene_durations: Optional[List[float]] = None,
 ) -> Optional[tuple]:
     """
     Resolve background music track path and detected mood name.
-    Returns (music_path, resolved_mood_label) or (None, 'No Background Music').
+    When `Auto-Detect from Script` is used with multiple scenes, builds a dynamic
+    multi-track BGM mix that switches tracks across scene moods instead of repeating 1 track.
     """
     if selected_mood == "No Background Music":
         return None, "No Background Music"
@@ -169,6 +171,64 @@ def get_background_music_track(
 
     if uploaded_music_path and os.path.exists(uploaded_music_path):
         return uploaded_music_path, "Custom Uploaded Music"
+
+    if (
+        "Auto-Detect" in selected_mood
+        and scenes
+        and scene_durations
+        and len(scenes) == len(scene_durations)
+        and len(scenes) >= 2
+    ):
+        try:
+            os.makedirs(temp_dir, exist_ok=True)
+            ffmpeg_exe = _get_ffmpeg_executable()
+            used_tracks = set()
+            seg_files = []
+            mood_names = []
+            for idx, (sc, dur) in enumerate(zip(scenes, scene_durations)):
+                sc_mood = detect_script_mood([sc])
+                mood_names.append(sc_mood)
+                mood_key = _MOOD_FOLDER_MAP.get(sc_mood, "calm")
+                folder = os.path.join(config.MUSIC_DIR, mood_key)
+                candidates = [
+                    os.path.join(folder, f)
+                    for f in sorted(os.listdir(folder))
+                    if f.lower().endswith((".mp3", ".wav", ".m4a", ".ogg")) and os.path.getsize(os.path.join(folder, f)) > 5000
+                ] if os.path.exists(folder) else []
+                fresh = [c for c in candidates if c not in used_tracks]
+                track = random.choice(fresh or candidates) if candidates else None
+                if not track:
+                    track = os.path.join(temp_dir, f"bgm_pad_{idx}.wav")
+                    _generate_ambient_pad(mood_key, dur, track)
+                else:
+                    used_tracks.add(track)
+                seg_wav = os.path.join(temp_dir, f"_bgm_seg_{idx}.wav")
+                fade_d = min(0.6, dur * 0.25)
+                fade_out_st = max(0.1, dur - fade_d)
+                cmd = [
+                    ffmpeg_exe, "-y", "-stream_loop", "-1", "-i", track,
+                    "-t", f"{dur:.2f}",
+                    "-af", f"aresample=44100,afade=t=in:st=0:d={fade_d:.2f},afade=t=out:st={fade_out_st:.2f}:d={fade_d:.2f}",
+                    seg_wav,
+                ]
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                if res.returncode == 0 and os.path.exists(seg_wav):
+                    seg_files.append(seg_wav)
+            if seg_files:
+                multi_bgm = os.path.join(temp_dir, "_bgm_multi.wav")
+                cmd = [ffmpeg_exe, "-y"]
+                for sf in seg_files:
+                    cmd.extend(["-i", sf])
+                inputs_str = "".join(f"[{i}:a]" for i in range(len(seg_files)))
+                cmd.extend([
+                    "-filter_complex", f"{inputs_str}concat=n={len(seg_files)}:v=0:a=1[outa]",
+                    "-map", "[outa]", "-ar", "44100", multi_bgm,
+                ])
+                res = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+                if res.returncode == 0 and os.path.exists(multi_bgm) and os.path.getsize(multi_bgm) > 1000:
+                    return multi_bgm, f"Multi-Track Dynamic ({', '.join(dict.fromkeys(mood_names))})"
+        except Exception:
+            pass
 
     resolved_mood = detect_script_mood(scenes) if "Auto-Detect" in selected_mood else selected_mood
     mood_key = _MOOD_FOLDER_MAP.get(resolved_mood, "calm")

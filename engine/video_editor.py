@@ -27,10 +27,98 @@ def _resize_clip(clip, width: int, height: int):
     return clip.resized((width, height)) if MOVIEPY_V2 else clip.resize((width, height))
 
 
-def _make_ken_burns_clip(image_path: str, duration: float, width: int, height: int, scene_index: int = 0, zoom_amount: float = 0.14):
+def _detect_scene_weather(scene: dict) -> str:
+    """Detect atmospheric weather effect (snow, rain, wind, fire) from scene text."""
+    txt = (
+        (scene.get("script_text") or scene.get("hindi_text") or "")
+        + " "
+        + (scene.get("visual_prompt") or "")
+    ).lower()
+    if any(k in txt for k in ("बर्फ", "स्नो", "हिम", "ग्लेशियर", "ठंड", "snow", "snowfall", "winter", "blizzard", "glacier")):
+        return "snow"
+    if any(k in txt for k in ("बारिश", "बरसात", "मानसून", "बूंद", "rain", "rainfall", "monsoon", "thunder", "storm")):
+        return "rain"
+    if any(k in txt for k in ("हवा", "आंधी", "तूफान", "बयार", "झोंका", "wind", "breeze", "gust", "mist", "fog")):
+        return "wind"
+    if any(k in txt for k in ("आग", "अग्नि", "दीया", "ज्वाला", "हवन", "fire", "flame", "ember", "sparks")):
+        return "fire"
+    return "none"
+
+
+def _apply_weather_overlay(arr: np.ndarray, t: float, width: int, height: int, weather: str, seed: int) -> np.ndarray:
+    """Render lightweight animated snow, rain, wind mist, or rising fire embers onto a frame."""
+    if weather == "none":
+        return arr
+
+    rng = np.random.default_rng(seed + 77)
+    out = arr.astype(np.int16)
+
+    if weather == "snow":
+        n = 95
+        x0 = rng.integers(0, width, size=n)
+        y0 = rng.integers(0, height, size=n)
+        vx = rng.uniform(-22, 22, size=n)
+        vy = rng.uniform(55, 130, size=n)
+        radii = rng.integers(2, 4, size=n)
+        xs = ((x0 + vx * t + 14 * np.sin(t * 2.0 + y0 * 0.02)) % width).astype(int)
+        ys = ((y0 + vy * t) % height).astype(int)
+        for x, y, r in zip(xs, ys, radii):
+            y1, y2 = max(0, y - r), min(height, y + r)
+            x1, x2 = max(0, x - r), min(width, x + r)
+            out[y1:y2, x1:x2] = np.clip(out[y1:y2, x1:x2] + 155, 0, 255)
+
+    elif weather == "rain":
+        n = 110
+        x0 = rng.integers(0, width, size=n)
+        y0 = rng.integers(0, height, size=n)
+        vy = rng.uniform(420, 680, size=n)
+        xs = ((x0 - 80 * t) % width).astype(int)
+        ys = ((y0 + vy * t) % height).astype(int)
+        for x, y in zip(xs, ys):
+            for k in range(14):
+                yy = (y + k) % height
+                xx = (x - k // 3) % width
+                out[yy, xx] = np.clip(out[yy, xx] + np.array([95, 115, 145]), 0, 255)
+
+    elif weather == "wind":
+        n = 45
+        x0 = rng.integers(0, width, size=n)
+        y0 = rng.integers(0, height, size=n)
+        vx = rng.uniform(260, 480, size=n)
+        xs = ((x0 + vx * t) % width).astype(int)
+        ys = ((y0 + 18 * np.sin(t * 2.5 + x0 * 0.01)) % height).astype(int)
+        for x, y in zip(xs, ys):
+            x2 = min(width, x + 36)
+            y2 = min(height, y + 2)
+            out[y:y2, x:x2] = np.clip(out[y:y2, x:x2] + 65, 0, 255)
+
+    elif weather == "fire":
+        n = 70
+        x0 = rng.integers(0, width, size=n)
+        y0 = rng.integers(0, height, size=n)
+        vy = rng.uniform(70, 150, size=n)
+        xs = ((x0 + 20 * np.sin(t * 3.0 + y0 * 0.03)) % width).astype(int)
+        ys = ((y0 - vy * t) % height).astype(int)
+        for x, y in zip(xs, ys):
+            y2 = min(height, y + 3)
+            x2 = min(width, x + 3)
+            out[y:y2, x:x2] = np.clip(out[y:y2, x:x2] + np.array([180, 95, 15]), 0, 255)
+
+    return out.astype(np.uint8)
+
+
+def _make_ken_burns_clip(
+    image_path: str,
+    duration: float,
+    width: int,
+    height: int,
+    scene_index: int = 0,
+    zoom_amount: float = 0.14,
+    weather_effect: str = "none",
+):
     """
-    Create a dynamic Ken Burns animation (alternating Zoom-In, Pan-Right, Zoom-Out, Pan-Left)
-    with smooth fade-in/out so every scene looks like an engaging motion video.
+    Create a dynamic Ken Burns animation (Zoom-In, Pan-Right, Zoom-Out, Pan-Left, Tilt-Up, Tilt-Down)
+    with atmospheric weather overlays (snow/rain/wind/fire) and smooth transitions.
     """
     overscan_w = int(width * 1.16)
     overscan_h = int(height * 1.16)
@@ -38,7 +126,7 @@ def _make_ken_burns_clip(image_path: str, duration: float, width: int, height: i
     base_clip = ImageClip(np.array(base_img))
     base_clip = _set_clip_duration(base_clip, duration)
 
-    mode = scene_index % 4
+    mode = scene_index % 6
 
     def _transform_frame(get_frame, t):
         progress = min(1.0, max(0.0, t / max(duration, 0.01)))
@@ -58,16 +146,27 @@ def _make_ken_burns_clip(image_path: str, duration: float, width: int, height: i
             cw, ch = int(width / scale * 1.16), int(height / scale * 1.16)
             x1 = (overscan_w - cw) // 2
             y1 = (overscan_h - ch) // 2
-        else:  # Smooth Pan Right -> Left
+        elif mode == 3:  # Smooth Pan Right -> Left
             cw, ch = width, height
             x1 = int((overscan_w - cw) * (1.0 - progress))
             y1 = (overscan_h - ch) // 2
+        elif mode == 4:  # Tilt Up
+            cw, ch = width, height
+            x1 = (overscan_w - cw) // 2
+            y1 = int((overscan_h - ch) * (1.0 - progress))
+        else:  # Tilt Down
+            cw, ch = width, height
+            x1 = (overscan_w - cw) // 2
+            y1 = int((overscan_h - ch) * progress)
 
         cw = max(1, min(overscan_w - x1, cw))
         ch = max(1, min(overscan_h - y1, ch))
         cropped = Image.fromarray(frame[y1:y1 + ch, x1:x1 + cw])
         resized = cropped.resize((width, height), Image.Resampling.BILINEAR)
         arr = np.array(resized)
+
+        if weather_effect != "none":
+            arr = _apply_weather_overlay(arr, t, width, height, weather_effect, scene_index)
 
         # Subtle 0.35s fade-in / fade-out transition
         fade_len = min(0.35, duration * 0.25)
@@ -125,13 +224,16 @@ def assemble_video(
             duration_sec=total_duration,
             temp_dir=temp_dir,
             uploaded_music_path=uploaded_bgm_path,
+            scene_durations=raw_durations,
         )
 
-        # Concatenate scene voiceovers -> mix with 30% BGM -> attach to concatenated visuals
+        # Concatenate scene voiceovers -> mix with BGM -> attach to concatenated visuals
         for idx, (vis_path, aud_path) in enumerate(zip(visual_paths, audio_paths)):
             audio_clip = AudioFileClip(aud_path)
             audio_clips.append(audio_clip)
             duration = max(0.5, float(audio_clip.duration))
+            sc_dict = (scenes[idx] if scenes and idx < len(scenes) else {})
+            weather = _detect_scene_weather(sc_dict)
 
             ext = os.path.splitext(vis_path)[1].lower()
             if ext in (".mp4", ".mov", ".webm", ".mkv"):
@@ -145,12 +247,19 @@ def assemble_video(
                     looped = concatenate_videoclips([v_clip] * repeats, method="compose")
                     v_clip = looped.subclipped(0, duration) if MOVIEPY_V2 else looped.subclip(0, duration)
             else:
-                v_clip = _make_ken_burns_clip(vis_path, duration, width, height, scene_index=idx)
+                v_clip = _make_ken_burns_clip(
+                    vis_path, duration, width, height, scene_index=idx, weather_effect=weather
+                )
 
             v_clip = _set_clip_audio(v_clip, audio_clip)
+            if idx > 0 and duration > 1.2:
+                if MOVIEPY_V2:
+                    v_clip = v_clip.with_effects([vfx.CrossFadeIn(0.5)])
+                else:
+                    v_clip = v_clip.crossfadein(0.5)
             scene_clips.append(v_clip)
 
-        final_clip = concatenate_videoclips(scene_clips, method="compose")
+        final_clip = concatenate_videoclips(scene_clips, method="compose", padding=-0.4 if len(scene_clips) > 1 else 0)
         voice_dur = float(final_clip.duration or total_duration)
         outro_path = get_outro_music_track()
         outro_tail_sec = 3.0 if outro_path else 0.0

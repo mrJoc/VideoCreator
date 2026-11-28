@@ -169,26 +169,67 @@ def _fetch_pexels_video(query: str, pexels_api_key: str, width: int, height: int
     return False
 
 
-def _fetch_script_matched_image(prompt: str, width: int, height: int, scene_index: int, out_path: str) -> str:
+def _extract_place_query(script_text: str, prompt: str) -> str:
+    """Extract capitalized proper nouns / real-world place names for accurate photo lookup."""
+    combined = f"{prompt or ''} {script_text or ''}"
+    # Capture multi-word or single capitalized place/entity names (e.g. Kuari Pass, Chopta, Tungnath)
+    stop_caps = {
+        "The", "A", "An", "In", "On", "At", "Of", "And", "With", "From", "Scene", "Narration",
+        "Visual", "Cinematic", "Dramatic", "High", "Ultra", "Shot", "Angle", "Camera", "Wide",
+    }
+    matches = re.findall(r"\b[A-Z][a-z]{2,}(?:\s+[A-Z][a-z]{2,})*\b", combined)
+    filtered = []
+    for m in matches:
+        words = [w for w in m.split() if w not in stop_caps]
+        if words:
+            filtered.append(" ".join(words))
+    return " ".join(filtered[:3]).strip()
+
+
+def _fetch_script_matched_image(
+    prompt: str,
+    width: int,
+    height: int,
+    scene_index: int,
+    out_path: str,
+    script_text: str = "",
+) -> str:
     keywords = _extract_search_keywords(prompt, max_words=4)
+    place_query = _extract_place_query(script_text, prompt)
     encoded_prompt = urllib.parse.quote(prompt, safe="")
     seed = random.randint(1, 999999)
 
-    # 1. Try Pollinations AI Image
-    pollinations_url = (
-        f"{config.POLLINATIONS_IMAGE_URL.format(prompt=encoded_prompt)}"
-        f"?width={width}&height={height}&seed={seed}&nologo=true"
-    )
-    if _download_image_to_path(pollinations_url, width, height, out_path, timeout=16):
-        return out_path
+    # 1. For real places/landmarks/treks (e.g. Kuari Pass, Chopta, Tungnath), prefer real photos first!
+    if place_query:
+        if _fetch_wikimedia_image(place_query, width, height, scene_index, out_path):
+            return out_path
+        if _fetch_openverse_image(place_query, width, height, scene_index, out_path):
+            return out_path
 
-    # 2. Try Openverse Free Script-Matched Image Search (exact keywords)
+    # 2. Try Wikimedia Commons & Openverse with extracted scene keywords
+    if _fetch_wikimedia_image(keywords, width, height, scene_index, out_path):
+        return out_path
     if _fetch_openverse_image(keywords, width, height, scene_index, out_path):
         return out_path
 
-    # 3. Try Wikimedia Commons Free Script-Matched Image Search
-    if _fetch_wikimedia_image(keywords, width, height, scene_index, out_path):
-        return out_path
+    # 3. Try Pollinations AI Image (request taller and crop bottom 64px watermark strip)
+    req_h = height + 64
+    pollinations_url = (
+        f"{config.POLLINATIONS_IMAGE_URL.format(prompt=encoded_prompt)}"
+        f"?width={width}&height={req_h}&model=flux&seed={seed}&nologo=true"
+    )
+    try:
+        resp = requests.get(pollinations_url, headers=_HTTP_HEADERS, timeout=22, allow_redirects=True)
+        ctype = resp.headers.get("content-type", "").lower()
+        if resp.status_code == 200 and "image" in ctype and len(resp.content) > 5000:
+            img = Image.open(io.BytesIO(resp.content)).convert("RGB")
+            if img.height > height:
+                img = img.crop((0, 0, img.width, img.height - 64))
+            fitted = _fit_image_to_resolution(img, width, height)
+            fitted.save(out_path, format="JPEG", quality=92)
+            return out_path
+    except Exception:
+        pass
 
     # 4. Fallback to Picsum -> Stylized Bokeh
     if _download_image_to_path(f"https://picsum.photos/{width}/{height}?random={seed}", width, height, out_path, timeout=12):
@@ -221,22 +262,23 @@ def generate_visuals(
 
     for idx, scene in enumerate(scenes):
         prompt = scene["visual_prompt"]
+        script_txt = scene.get("script_text") or scene.get("hindi_text") or ""
         if use_comfy:
             base_out = os.path.join(temp_dir, f"scene_{idx + 1}")
             actual_path = comfyui_client.generate_video_for_scene(prompt, width, height, base_out)
             visual_paths.append(actual_path)
         elif use_pexels:
-            keywords = _extract_search_keywords(prompt, max_words=3)
+            keywords = _extract_place_query(script_txt, prompt) or _extract_search_keywords(prompt, max_words=3)
             out_mp4 = os.path.join(temp_dir, f"scene_{idx + 1}.mp4")
             if _fetch_pexels_video(keywords, pexels_api_key, width, height, idx, out_mp4):
                 visual_paths.append(out_mp4)
             else:
                 out_jpg = os.path.join(temp_dir, f"scene_{idx + 1}.jpg")
-                _fetch_script_matched_image(prompt, width, height, idx, out_jpg)
+                _fetch_script_matched_image(prompt, width, height, idx, out_jpg, script_text=script_txt)
                 visual_paths.append(out_jpg)
         else:
             out_path = os.path.join(temp_dir, f"scene_{idx + 1}.jpg")
-            _fetch_script_matched_image(prompt, width, height, idx, out_path)
+            _fetch_script_matched_image(prompt, width, height, idx, out_path, script_text=script_txt)
             visual_paths.append(out_path)
 
     return visual_paths
