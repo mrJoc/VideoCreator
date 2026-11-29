@@ -137,6 +137,40 @@ def _fetch_wikimedia_image(query: str, width: int, height: int, scene_index: int
     return False
 
 
+def _fetch_coverr_video(query: str, coverr_api_key: str, width: int, height: int, scene_index: int, out_mp4: str) -> bool:
+    """Fetch a copyright-safe HD MP4 stock video from Coverr.co when COVERR_API_KEY is configured."""
+    clean_key = (coverr_api_key or "").strip() or os.environ.get("COVERR_API_KEY", "").strip()
+    if not clean_key:
+        return False
+
+    want_vertical = height > width
+    try:
+        resp = requests.get(
+            "https://api.coverr.co/videos",
+            params={"api_key": clean_key, "query": query, "urls": "true", "page_size": 6},
+            headers=_HTTP_HEADERS,
+            timeout=15,
+        )
+        if resp.status_code == 200:
+            hits = [h for h in resp.json().get("hits", []) if not h.get("is_premium")]
+            if not hits:
+                return False
+            oriented = [h for h in hits if bool(h.get("is_vertical")) == want_vertical]
+            pool = oriented or hits
+            pick = pool[scene_index % len(pool)]
+            urls = pick.get("urls") or {}
+            mp4_url = urls.get("mp4") or urls.get("mp4_preview")
+            if mp4_url:
+                dl = requests.get(mp4_url, headers=_HTTP_HEADERS, timeout=45)
+                if dl.status_code == 200 and len(dl.content) > 20000:
+                    with open(out_mp4, "wb") as f:
+                        f.write(dl.content)
+                    return True
+    except Exception:
+        pass
+    return False
+
+
 def _fetch_pexels_video(query: str, pexels_api_key: str, width: int, height: int, scene_index: int, out_mp4: str) -> bool:
     clean_key = (pexels_api_key or "").strip() or os.environ.get("PEXELS_API_KEY", "").strip()
     if not clean_key:
@@ -290,6 +324,8 @@ def generate_visuals(
     use_comfy = "ComfyUI" in (visual_engine or "")
     use_pexels = "Pexels" in (visual_engine or "")
 
+    coverr_key = os.environ.get("COVERR_API_KEY", "").strip()
+
     for idx, scene in enumerate(scenes):
         prompt = scene["visual_prompt"]
         script_txt = scene.get("script_text") or scene.get("hindi_text") or ""
@@ -307,6 +343,12 @@ def generate_visuals(
                 _fetch_script_matched_image(prompt, width, height, idx, out_jpg, script_text=script_txt)
                 visual_paths.append(out_jpg)
         else:
+            if coverr_key:
+                keywords = _extract_search_keywords(prompt, max_words=2)
+                out_mp4 = os.path.join(temp_dir, f"scene_{idx + 1}.mp4")
+                if _fetch_coverr_video(keywords, coverr_key, width, height, idx, out_mp4):
+                    visual_paths.append(out_mp4)
+                    continue
             out_path = os.path.join(temp_dir, f"scene_{idx + 1}.jpg")
             _fetch_script_matched_image(prompt, width, height, idx, out_path, script_text=script_txt)
             visual_paths.append(out_path)
