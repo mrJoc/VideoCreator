@@ -208,15 +208,14 @@ def _proofread_hindi_scenes(client: OpenAI, model_name: str, scenes: List[Dict[s
 
 
 def _discover_gemini_models(api_key: str) -> List[str]:
-    """Query Google Gemini /v1beta/models so any valid key (Gemini 4 Neon, 3.8 Flash, etc.) works automatically."""
+    """Query Google Gemini /v1beta/models prioritizing currently active, working flash models."""
     preferred = [
-        "gemini-4-neon",
-        "gemini-4.0-neon",
-        "gemini-4-flash",
         "gemini-3.8-flash",
+        "gemini-flash-lite-latest",
+        "gemini-flash-latest",
         "gemini-3.5-flash",
-        "gemini-2.5-flash",
     ]
+    skip = {"gemini-4-neon", "gemini-2.5-flash"}
     try:
         import requests
         resp = requests.get(
@@ -230,13 +229,12 @@ def _discover_gemini_models(api_key: str) -> List[str]:
                 methods = m.get("supportedGenerationMethods", [])
                 if "generateContent" in methods:
                     name = m.get("name", "").replace("models/", "")
-                    if name and "embedding" not in name and "tts" not in name and "image" not in name:
+                    if name and name not in skip and "embedding" not in name and "tts" not in name and "image" not in name:
                         available.append(name)
             if available:
-                # Prioritize preferred / flash / neon models first
                 ordered = [p for p in preferred if p in available]
                 for a in available:
-                    if ("neon" in a or "flash" in a or "gemini-4" in a or "gemini-3" in a) and a not in ordered:
+                    if ("flash" in a or "gemini-3" in a) and a not in ordered:
                         ordered.append(a)
                 for a in available:
                     if a not in ordered:
@@ -265,24 +263,30 @@ def generate_script_and_scenes(
     orientation = "vertical 9:16 portrait framing" if "9:16" in video_format else "cinematic 16:9 widescreen framing"
     is_english = str(language).strip().lower() == "english"
 
+    is_short = "9:16" in video_format
+    word_guide = (
+        "22 to 30 words per scene (for a punchy 25-50 second YouTube Short)"
+        if is_short
+        else "85 to 110 words per scene (for an in-depth 8-10 minute YouTube documentary video)"
+    )
+
     if is_english:
         lang_rules = (
             "Rules for 'script_text':\n"
-            "- Write natural, everyday spoken English suitable for close-mic RJ / ASMR YouTube storytelling.\n"
-            "- Use [deep], [soft], [emotional], and [pause] cues for pacing.\n"
-            "- Every scene MUST move the story forward with NEW content. NEVER repeat sentences from earlier scenes.\n"
-            "- No markdown, no emojis, no scene numbers. 2 to 3 sentences per scene."
+            "- Write natural, engaging spoken English with clear storytelling flow.\n"
+            "- Every scene MUST move the story forward with NEW factual/historical/cultural details. NEVER repeat sentences.\n"
+            f"- Length: {word_guide}.\n"
+            "- No markdown, no emojis, no bracketed tags like [pause] or [deep], no scene numbers."
         )
     else:
         lang_rules = (
             "Rules for 'script_text' (VERY IMPORTANT):\n"
-            "- Write in natural, genuine, grammatically correct spoken Hindi (Prachalit Bolchal ki Hindi in Devanagari).\n"
-            "- Every scene MUST tell the NEXT part of the story (Scene 1: Hook/Intro -> Middle Scenes: Story Events/Details -> Final Scene: Deep Takeaway). NEVER repeat the same sentence or idea across scenes!\n"
+            "- Write in natural, meaningful, grammatically correct spoken Hindi (Prachalit Bolchal ki Hindi in Devanagari).\n"
+            "- Every sentence MUST make complete, logical, factual sense. NEVER invent fake Sanskrit words or gibberish.\n"
+            "- Every scene MUST tell the NEXT chapter of the story (Hook -> Origin/History -> Deep Facts/Mysteries -> Takeaway).\n"
             "- Check Hindi gender & verb agreement carefully (e.g., 'उनकी निष्ठा... थी', 'उनका प्रेम... था').\n"
-            "- KEEP religious/historical names respectful & accurate (e.g. 'श्री कृष्ण और राधा जी', 'भगवान राम').\n"
-            "- Avoid archaic Sanskrit words ('दर्पण' -> 'शीशा', 'मार्ग' -> 'रास्ता', 'स्वप्न' -> 'सपना', 'अश्रु' -> 'आँसू').\n"
-            "- Include [deep], [soft], [emotional], and [pause] cues so the narrator knows where to pause and speak with feeling.\n"
-            "- No markdown, no emojis, no scene numbers. 2 to 3 natural sentences per scene."
+            f"- Length: {word_guide}.\n"
+            "- No markdown, no emojis, no bracketed tags like [pause] or [deep], no scene numbers."
         )
 
     system_prompt = (
@@ -306,7 +310,7 @@ def generate_script_and_scenes(
         key = (script_api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip()
         if not key:
             raise ValueError("Google Gemini API Key is required (get a FREE key at aistudio.google.com/apikey).")
-        client = OpenAI(base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key=key)
+        client = OpenAI(base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key=key, timeout=30.0)
         models_to_try = _discover_gemini_models(key)
         extra_params = {"temperature": 0.65}
     elif "Groq" in model_choice:

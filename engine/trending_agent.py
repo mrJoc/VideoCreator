@@ -61,7 +61,7 @@ def _brainstorm_trending_topics(needed: int, avoid: Set[str], language: str, api
     key = (api_key or "").strip() or config.DEFAULT_GEMINI_API_KEY
     attempts = []
     if key:
-        gem = OpenAI(base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key=key)
+        gem = OpenAI(base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key=key, timeout=25.0)
         for m in _discover_gemini_models(key)[:5]:
             attempts.append((gem, m, True))
     ol = OpenAI(base_url=config.OLLAMA_BASE_URL, api_key="ollama")
@@ -70,14 +70,17 @@ def _brainstorm_trending_topics(needed: int, avoid: Set[str], language: str, api
     avoid_sample = ", ".join(list(avoid)[:20])
     hints_str = ", ".join((news_hints or [])[:12])
     prompt = (
-        f"You are an expert Indian YouTube creator in the niche of: "
-        f"Indian Mythology (Pauranik Katha, Ramayan, Mahabharat, Shiv/Krishna/Devi), "
-        f"Astrology & Jyotish (Grah Gochar, Nakshatra, Vastu, Kundli), "
-        f"Ancient History, Mysterious Ancient Temples (Kedarnath, Kamakhya, Padmanabhaswamy, Kailash, Jagannath, Tungnath), "
+        f"You are a top Indian YouTube Strategist in the niche of: "
+        f"Indian Mythology (Ramayan, Mahabharat, Shiv, Krishna), "
+        f"Astrology & Jyotish (Shani, Rahu-Ketu, Vastu, Graha), "
+        f"Ancient Indian History & Mysterious Temples (Kedarnath, Kamakhya, Padmanabhaswamy, Kailash, Jagannath, Tungnath), "
         f"and Tantra / Ancient Secrets.\n"
-        f"Current trending India news/search hints (use ONLY if relevant to history/temples/astrology/culture, otherwise create fresh viral topics in the above niche): [{hints_str}].\n"
-        f"STRICTLY FORBIDDEN: sports, football, cricket, matches, politics, elections, Bollywood gossip, stock market.\n"
-        f"Return valid JSON ONLY with key 'topics' containing {needed} viral, high-CTR topics in {language} (Devanagari Hindi or clean English). "
+        f"Current India search/news context (use ONLY if relevant, otherwise pick iconic high-search topics): [{hints_str}].\n"
+        f"STRICT RULES:\n"
+        f"- Pick REAL, famous, genuinely searchable topics that real people watch on YouTube.\n"
+        f"- NEVER invent weird fake combinations or meaningless jargon.\n"
+        f"- STRICTLY FORBIDDEN: sports, football, cricket, politics, Bollywood gossip, stock market.\n"
+        f"Return valid JSON ONLY with key 'topics' containing {needed} clear, high-CTR topics in {language}. "
         f"Avoid these already used topics: [{avoid_sample}]."
     )
     for client, model_name, use_json in attempts:
@@ -169,7 +172,7 @@ def generate_youtube_seo_metadata(
     key = (api_key or "").strip() or config.DEFAULT_GEMINI_API_KEY
     attempts = []
     if key:
-        gem = OpenAI(base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key=key)
+        gem = OpenAI(base_url="https://generativelanguage.googleapis.com/v1beta/openai/", api_key=key, timeout=25.0)
         for m in _discover_gemini_models(key)[:5]:
             attempts.append((gem, m, True))
     ol = OpenAI(base_url=config.OLLAMA_BASE_URL, api_key="ollama")
@@ -177,14 +180,22 @@ def generate_youtube_seo_metadata(
 
     kind = "YouTube Short (vertical, under 60s)" if is_short else "YouTube Long Storytelling Video"
     prompt = (
-        f"Generate viral YouTube SEO metadata in {language} for this {kind} on topic '{topic}'. "
+        f"Generate high-CTR, search-optimized YouTube SEO metadata in {language} for this {kind} on topic '{topic}'. "
         f"Script snippet: '{summary}'. Return valid JSON ONLY:\n"
         "{\n"
-        '  "title": "catchy clickable title under 85 characters",\n'
-        '  "description": "engaging 3-4 line video description with call-to-action",\n'
-        '  "tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"],\n'
-        '  "hashtags": ["#Shorts", "#HindiStories", "#Trending"]\n'
+        '  "title": "curiosity-driven clickable title under 80 chars (mix clear Hindi + 1-2 searchable keywords)",\n'
+        '  "description": "rich 3-paragraph SEO description with keywords, viewer question CTA, and clear summary",\n'
+        '  "tags": ["12 to 15 high-search Hindi and English YouTube tags"],\n'
+        '  "hashtags": ["#Shorts", "#HindiStories", "#Mythology", "#AncientIndia", "#Mystery", "#SanatanDharma"]\n'
         "}"
+    )
+
+    credits_footer = (
+        "\n\n---\n"
+        "Royalty-Free Visuals & Music Credits:\n"
+        "• Stock Videos: Coverr.co (Free License)\n"
+        "• Archival Photos: Wikimedia Commons / Openverse\n"
+        "• Background & Outro Music: Mixkit Stock Music (Free License)"
     )
 
     for client, model_name, use_json in attempts:
@@ -206,7 +217,7 @@ def generate_youtube_seo_metadata(
                 hashtags = [h for h in hashtags if "shorts" not in h.lower()]
             tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()][:15]
             desc_body = str(data.get("description") or topic).strip()
-            full_desc = f"{desc_body}\n\n{' '.join(hashtags[:10])}".strip()
+            full_desc = f"{desc_body}{credits_footer}\n\n{' '.join(hashtags[:12])}".strip()
             return {"title": title, "description": full_desc, "tags": tags, "hashtags": hashtags}
         except Exception:
             continue

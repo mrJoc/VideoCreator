@@ -150,7 +150,8 @@ def qa_check_video(
     thumbnail_path: str,
     expected_width: int,
     expected_height: int,
-    min_duration: float = 4.0,
+    min_duration: float = 18.0,
+    max_duration: float = 900.0,
 ) -> Tuple[bool, Dict[str, object], str]:
     """
     QA Stage 3: Verify final MP4 has valid video + audio streams, expected resolution,
@@ -189,6 +190,8 @@ def qa_check_video(
 
         if dur < min_duration:
             return False, meta, f"Video duration too short ({dur:.2f}s < {min_duration}s)"
+        if dur > max_duration:
+            return False, meta, f"Video duration too long ({dur:.2f}s > {max_duration}s)"
         if not has_audio:
             return False, meta, "Final MP4 has NO audio track"
         if (w, h) != (expected_width, expected_height):

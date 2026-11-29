@@ -57,9 +57,9 @@ def _plan_thumbnail_content(
         f"Based on this {language} YouTube video input: '{combined_context}', return valid JSON ONLY:\n"
         "{\n"
         + (
-            '  "title": "MUST be written in pure Hindi Devanagari script (e.g. तंत्र के गूढ़ रहस्य). If the user input is in Roman Hinglish, convert it to accurate Hindi Devanagari!",\n'
+            '  "title": "MUST be a HUGE, shocking, clickbait 3 to 5 word hook in pure Hindi Devanagari script (e.g. 7वां दरवाजा खुला तो प्रलय?, तंत्र का सबसे बड़ा सच!). If input is Roman Hinglish, convert to Hindi Devanagari!",\n'
             if str(language).lower() == "hindi"
-            else f'  "title": "catchy 3 to 5 word YouTube thumbnail title in {language}",\n'
+            else f'  "title": "shocking clickbait 3 to 5 word YouTube thumbnail hook in {language}",\n'
         ) +
         '  "badge": "2 word uppercase category badge in English e.g. MYSTIC SECRETS or DIVINE STORY",\n'
         '  "search_queries": ["2-3 word specific English photo query", "2-3 word broader query", "2-word mood query"],\n'
@@ -170,8 +170,12 @@ def _render_thumbnail_with_edge(
         bg_b64 = base64.b64encode(f.read()).decode("utf-8")
 
     is_vertical = height > width
-    font_size = "56px" if is_vertical else "68px"
-    pad_bottom = "80px" if is_vertical else "48px"
+    tlen = len((title or "").strip())
+    if is_vertical:
+        font_size = "84px" if tlen <= 18 else ("74px" if tlen <= 28 else "64px")
+    else:
+        font_size = "104px" if tlen <= 18 else ("92px" if tlen <= 28 else "78px")
+    pad_bottom = "75px" if is_vertical else "38px"
     safe_title = title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
     safe_badge = badge.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
@@ -219,23 +223,24 @@ def _render_thumbnail_with_edge(
     display: inline-block;
     background: {accent_color};
     color: #ffffff;
-    font-size: 20px;
-    font-weight: 700;
+    font-size: 24px;
+    font-weight: 800;
     letter-spacing: 1.5px;
-    padding: 6px 18px;
+    padding: 8px 22px;
     border-radius: 999px;
-    margin-bottom: 16px;
+    margin-bottom: 14px;
     text-transform: uppercase;
-    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.5);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.7);
   }}
   .title {{
     font-size: {font_size};
     font-weight: 900;
-    line-height: 1.22;
-    background: linear-gradient(180deg, #fff8c9 0%, #ffd54f 45%, #f59e0b 85%, #b45309 100%);
+    line-height: 1.15;
+    background: linear-gradient(180deg, #fffbe0 0%, #ffd54f 45%, #f59e0b 85%, #d97706 100%);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
-    filter: drop-shadow(0 5px 10px rgba(0, 0, 0, 0.98)) drop-shadow(0 0 22px rgba(245, 158, 11, 0.45));
+    -webkit-text-stroke: 2px rgba(0, 0, 0, 0.65);
+    filter: drop-shadow(0 6px 12px rgba(0, 0, 0, 1)) drop-shadow(0 0 28px rgba(245, 158, 11, 0.6));
     word-wrap: break-word;
   }}
 </style>
