@@ -208,33 +208,35 @@ def _fetch_script_matched_image(
         w in combined_lower
         for w in ("football", "soccer", "cricket", "stadium", "player", "match", "goal", "league", "standings", "fight", "action", "vs ")
     )
+    is_myth_or_astro = any(
+        w in combined_lower
+        for w in (
+            "तंत्र", "मंत्र", "ज्योतिष", "शनि", "राहु", "वास्तु", "महाभारत", "रामायण", "शिव", "कृष्ण",
+            "tantra", "mantra", "astrology", "zodiac", "shiva", "krishna", "mahabharat", "ramayan", "deity", "celestial", "cosmic",
+        )
+    )
 
-    # 1. For real geographical places/treks/monuments (NOT sports match team names), try Wikimedia/Openverse first
-    if place_query and not is_sports_or_action:
+    # 1. For real geographical places/temples/monuments (not sports/abstract), try Wikimedia/Openverse first
+    if place_query and not is_sports_or_action and not is_myth_or_astro:
         if _fetch_wikimedia_image(place_query, width, height, scene_index, out_path):
             return out_path
         if _fetch_openverse_image(place_query, width, height, scene_index, out_path):
             return out_path
 
-    # 2. For sports/action or when no place photo matched, prefer Openverse photo or Pollinations Flux AI
+    # 2. For sports/action, try real Openverse action photos first
     if is_sports_or_action:
         sport_q = "football soccer stadium players match" if any(w in combined_lower for w in ("football", "soccer", "league", "goal", "munich", "lazio", "torino", "fc")) else keywords
         if _fetch_openverse_image(sport_q, width, height, scene_index, out_path):
             return out_path
-    else:
-        if _fetch_wikimedia_image(keywords, width, height, scene_index, out_path):
-            return out_path
-        if _fetch_openverse_image(keywords, width, height, scene_index, out_path):
-            return out_path
 
-    # 3. Try Pollinations AI Image (request taller and crop bottom 64px watermark strip)
+    # 3. Custom topic-matched AI Art via Pollinations Flux (no random stock/Picsum!)
     req_h = height + 64
     pollinations_url = (
         f"{config.POLLINATIONS_IMAGE_URL.format(prompt=encoded_prompt)}"
         f"?width={width}&height={req_h}&model=flux&seed={seed}&nologo=true"
     )
     try:
-        resp = requests.get(pollinations_url, headers=_HTTP_HEADERS, timeout=22, allow_redirects=True)
+        resp = requests.get(pollinations_url, headers=_HTTP_HEADERS, timeout=25, allow_redirects=True)
         ctype = resp.headers.get("content-type", "").lower()
         if resp.status_code == 200 and "image" in ctype and len(resp.content) > 5000:
             img = Image.open(io.BytesIO(resp.content)).convert("RGB")
@@ -246,8 +248,21 @@ def _fetch_script_matched_image(
     except Exception:
         pass
 
-    # 4. Fallback to Picsum -> Stylized Bokeh
-    if _download_image_to_path(f"https://picsum.photos/{width}/{height}?random={seed}", width, height, out_path, timeout=12):
+    # 4. Local ComfyUI GPU fallback (always topic-matched) -> Openverse/Wikimedia -> Stylized Bokeh
+    try:
+        if comfyui_client.is_comfyui_available():
+            base_out = os.path.splitext(out_path)[0] + "_comfy"
+            c_img = comfyui_client.generate_video_for_scene(prompt, width, height, base_out, prefer_image_only=True)
+            if c_img and os.path.exists(c_img):
+                fitted = _fit_image_to_resolution(Image.open(c_img), width, height)
+                fitted.save(out_path, format="JPEG", quality=92)
+                return out_path
+    except Exception:
+        pass
+
+    if _fetch_openverse_image(keywords, width, height, scene_index, out_path):
+        return out_path
+    if _fetch_wikimedia_image(keywords, width, height, scene_index, out_path):
         return out_path
 
     fallback = _create_fallback_image(width, height, scene_index)
