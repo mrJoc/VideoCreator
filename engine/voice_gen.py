@@ -411,20 +411,23 @@ def _speed_to_edge_rate(speed: float) -> str:
 
 def _split_into_sentences(text: str) -> List[str]:
     """
-    Split narration on [pause] cues and sentence boundaries so each part gets
-    a real breathing pause, and strip delivery cue tags ([deep], [soft], [emotional])
-    so they are never spoken aloud.
+    Split narration on [pause] cues and sentence boundaries, stripping ALL bracketed/parenthesized
+    stage directions and expression cues ([...], *...*, (whispers), etc.) so they are never spoken aloud.
     """
-    normalized = re.sub(r"\[(deep|soft|emotional|warm|calm)\]", "", text or "", flags=re.IGNORECASE)
-    parts = re.split(r"\[pause\]|(?<=[।.!?])\s+|\.\.\.\s*", normalized.strip(), flags=re.IGNORECASE)
-    sentences = [p.strip() for p in parts if p and p.strip()]
-    return sentences if sentences else [re.sub(r"\[[^\]]+\]", "", text or "").strip()]
+    normalized = re.sub(r"\[[^\]]*\]", " ", text or "")
+    normalized = re.sub(r"\*[^*]+\*", " ", normalized)
+    normalized = re.sub(r"\([^)]*\)", " ", normalized)
+    parts = re.split(r"(?<=[।.!?])\s+|\.\.\.\s*", normalized.strip())
+    sentences = [re.sub(r"\s+", " ", p).strip() for p in parts if p and p.strip()]
+    return sentences if sentences else [re.sub(r"\s+", " ", normalized).strip()]
 
 
 def _clean_tts_text(text: str) -> str:
-    """Convert [pause] cues into gentle comma/newline breaks for Edge-TTS and strip cue tags."""
-    cleaned = re.sub(r"\[(deep|soft|emotional|warm|calm)\]", "", text or "", flags=re.IGNORECASE)
-    cleaned = re.sub(r"\[pause\]", ",\n", cleaned, flags=re.IGNORECASE)
+    """Strip ALL expression/stage cues ([...], (...), *...*) so TTS never speaks them aloud."""
+    cleaned = re.sub(r"\[pause\]", ", ", text or "", flags=re.IGNORECASE)
+    cleaned = re.sub(r"\[[^\]]*\]", " ", cleaned)
+    cleaned = re.sub(r"\*[^*]+\*", " ", cleaned)
+    cleaned = re.sub(r"\([^)]*\)", " ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 

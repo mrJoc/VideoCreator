@@ -120,11 +120,15 @@ def _fetch_wikimedia_image(query: str, width: int, height: int, scene_index: int
         )
         if resp.status_code == 200:
             pages = list((resp.json().get("query", {}).get("pages", {}) or {}).values())
+            bad_terms = ("logo", "flag", "map", "emblem", "crest", "coat_of_arms", "icon", "diagram", "chart", "kit", "jersey", ".svg")
             for offset in range(len(pages)):
                 page = pages[(scene_index + offset) % len(pages)]
+                title_lower = (page.get("title") or "").lower()
                 info = (page.get("imageinfo") or [{}])[0]
                 mime = info.get("mime", "").lower()
                 img_url = info.get("url", "")
+                if any(b in title_lower or b in img_url.lower() for b in bad_terms):
+                    continue
                 if img_url and ("jpeg" in mime or "png" in mime or "webp" in mime):
                     if _download_image_to_path(img_url, width, height, out_path):
                         return True
@@ -199,18 +203,29 @@ def _fetch_script_matched_image(
     encoded_prompt = urllib.parse.quote(prompt, safe="")
     seed = random.randint(1, 999999)
 
-    # 1. For real places/landmarks/treks (e.g. Kuari Pass, Chopta, Tungnath), prefer real photos first!
-    if place_query:
+    combined_lower = f"{prompt} {script_text}".lower()
+    is_sports_or_action = any(
+        w in combined_lower
+        for w in ("football", "soccer", "cricket", "stadium", "player", "match", "goal", "league", "standings", "fight", "action", "vs ")
+    )
+
+    # 1. For real geographical places/treks/monuments (NOT sports match team names), try Wikimedia/Openverse first
+    if place_query and not is_sports_or_action:
         if _fetch_wikimedia_image(place_query, width, height, scene_index, out_path):
             return out_path
         if _fetch_openverse_image(place_query, width, height, scene_index, out_path):
             return out_path
 
-    # 2. Try Wikimedia Commons & Openverse with extracted scene keywords
-    if _fetch_wikimedia_image(keywords, width, height, scene_index, out_path):
-        return out_path
-    if _fetch_openverse_image(keywords, width, height, scene_index, out_path):
-        return out_path
+    # 2. For sports/action or when no place photo matched, prefer Openverse photo or Pollinations Flux AI
+    if is_sports_or_action:
+        sport_q = "football soccer stadium players match" if any(w in combined_lower for w in ("football", "soccer", "league", "goal", "munich", "lazio", "torino", "fc")) else keywords
+        if _fetch_openverse_image(sport_q, width, height, scene_index, out_path):
+            return out_path
+    else:
+        if _fetch_wikimedia_image(keywords, width, height, scene_index, out_path):
+            return out_path
+        if _fetch_openverse_image(keywords, width, height, scene_index, out_path):
+            return out_path
 
     # 3. Try Pollinations AI Image (request taller and crop bottom 64px watermark strip)
     req_h = height + 64

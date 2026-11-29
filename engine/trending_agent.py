@@ -109,8 +109,11 @@ def fetch_trending_topics(
         f"https://trends.google.com/trending/rss?geo={geo}",
         f"https://news.google.com/rss?hl=hi&gl={geo}&ceid={geo}:hi",
     ]:
-        for t in _fetch_rss_titles(rss_url, limit=20):
-            if t.lower() not in used and t not in candidates:
+        for t in _fetch_rss_titles(rss_url, limit=25):
+            # Keep only Latin (English/Hinglish) or Devanagari (Hindi) topics; skip regional scripts
+            has_valid_script = bool(re.search(r"[A-Za-z0-9\u0900-\u097F]", t))
+            has_other_indic = bool(re.search(r"[\u0980-\u0D7F]", t))
+            if has_valid_script and not has_other_indic and t.lower() not in used and t not in candidates:
                 candidates.append(t)
 
     if len(candidates) < count:
@@ -162,9 +165,13 @@ def generate_youtube_seo_metadata(
             title = str(data.get("title") or topic).strip()[:95]
             if is_short and "#shorts" not in title.lower():
                 title = f"{title[:85]} #Shorts"
+            elif not is_short:
+                title = re.sub(r"\[?\s*#?shorts\s*\]?", "", title, flags=re.IGNORECASE).strip()
             hashtags = [str(h).strip() for h in (data.get("hashtags") or []) if str(h).strip()]
             if is_short and "#Shorts" not in hashtags:
                 hashtags.insert(0, "#Shorts")
+            elif not is_short:
+                hashtags = [h for h in hashtags if "shorts" not in h.lower()]
             tags = [str(t).strip() for t in (data.get("tags") or []) if str(t).strip()][:15]
             desc_body = str(data.get("description") or topic).strip()
             full_desc = f"{desc_body}\n\n{' '.join(hashtags[:10])}".strip()

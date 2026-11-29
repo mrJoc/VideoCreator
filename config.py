@@ -103,10 +103,10 @@ STORYTELLING_AGENTS = [
         "pitch_factor": 1.00,
     },
     {
-        "label": "Agent 3: Soft ASMR Storyteller - Intimate Female",
+        "label": "Agent 3: Soft Storyteller - Warm Female",
         "vs_voice": "nova",
-        "vs_instruct": "soft, close-mic ASMR female storytelling voice, gentle audible breaths, warm intimacy, emotional pauses",
-        "vs_speed": 0.90,
+        "vs_instruct": "warm, gentle, clear female storytelling voice, natural conversational volume, engaging emotional pacing, never whisper",
+        "vs_speed": 0.94,
         "gemini_voice": "Aoede",
         "edge_hi": "hi-IN-SwaraNeural",
         "edge_en": "en-US-AriaNeural",
