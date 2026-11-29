@@ -6,3 +6,4 @@ __pycache__/
 client_secret*.json
 token.json
 published_history.json
+qa_audit_log.json
