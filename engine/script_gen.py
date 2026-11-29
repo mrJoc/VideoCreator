@@ -368,6 +368,41 @@ def generate_script_and_scenes(
             last_error = exc
             continue
 
+    # Automatic local Ollama fallback when cloud API (Gemini/Groq) has a transient 503/429 spike
+    if "Ollama" not in model_choice:
+        try:
+            ollama_client = OpenAI(base_url=config.OLLAMA_BASE_URL, api_key="ollama")
+            for ol_model in (config.OLLAMA_PRIMARY_MODEL, config.OLLAMA_FALLBACK_MODEL):
+                try:
+                    response = ollama_client.chat.completions.create(
+                        model=ol_model,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        response_format={"type": "json_object"},
+                        temperature=0.6,
+                    )
+                    data = _extract_json_payload(response.choices[0].message.content)
+                    scenes_raw = data.get("scenes", [])
+                    cleaned_scenes: List[Dict[str, str]] = []
+                    for idx, item in enumerate(scenes_raw[:num_scenes]):
+                        raw_narration = item.get("script_text") or item.get("hindi_text") or ""
+                        narration = _clean_narration_text(str(raw_narration))
+                        visual_prompt = str(item.get("visual_prompt", "")).strip() or f"Cinematic scene representing {topic.strip()}, high detail, {orientation}"
+                        if narration:
+                            cleaned_scenes.append({
+                                "script_text": narration,
+                                "hindi_text": narration,
+                                "visual_prompt": visual_prompt,
+                            })
+                    if cleaned_scenes:
+                        return cleaned_scenes
+                except Exception:
+                    continue
+        except Exception:
+            pass
+
     raise RuntimeError(
         f"Failed to generate script with '{script_model}'. "
         f"If using Local Ollama gemma2:9b, run 'ollama pull gemma2:9b' first. Details: {last_error}"
