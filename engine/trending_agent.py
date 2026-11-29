@@ -57,7 +57,7 @@ def _fetch_rss_titles(url: str, limit: int = 20) -> List[str]:
     return titles
 
 
-def _brainstorm_trending_topics(needed: int, avoid: Set[str], language: str, api_key: str) -> List[str]:
+def _brainstorm_trending_topics(needed: int, avoid: Set[str], language: str, api_key: str, news_hints: List[str] = None) -> List[str]:
     key = (api_key or "").strip() or config.DEFAULT_GEMINI_API_KEY
     attempts = []
     if key:
@@ -67,31 +67,40 @@ def _brainstorm_trending_topics(needed: int, avoid: Set[str], language: str, api
     ol = OpenAI(base_url=config.OLLAMA_BASE_URL, api_key="ollama")
     attempts.append((ol, config.OLLAMA_PRIMARY_MODEL, True))
 
-    avoid_sample = ", ".join(list(avoid)[:15])
+    avoid_sample = ", ".join(list(avoid)[:20])
+    hints_str = ", ".join((news_hints or [])[:12])
     prompt = (
-        f"Return valid JSON ONLY with key 'topics' containing {needed} high-CTR trending Indian YouTube "
-        f"storytelling/mystery/travel/mythology/tech video topics in {language}. "
+        f"You are an expert Indian YouTube creator in the niche of: "
+        f"Indian Mythology (Pauranik Katha, Ramayan, Mahabharat, Shiv/Krishna/Devi), "
+        f"Astrology & Jyotish (Grah Gochar, Nakshatra, Vastu, Kundli), "
+        f"Ancient History, Mysterious Ancient Temples (Kedarnath, Kamakhya, Padmanabhaswamy, Kailash, Jagannath, Tungnath), "
+        f"and Tantra / Ancient Secrets.\n"
+        f"Current trending India news/search hints (use ONLY if relevant to history/temples/astrology/culture, otherwise create fresh viral topics in the above niche): [{hints_str}].\n"
+        f"STRICTLY FORBIDDEN: sports, football, cricket, matches, politics, elections, Bollywood gossip, stock market.\n"
+        f"Return valid JSON ONLY with key 'topics' containing {needed} viral, high-CTR topics in {language} (Devanagari Hindi or clean English). "
         f"Avoid these already used topics: [{avoid_sample}]."
     )
     for client, model_name, use_json in attempts:
         try:
-            kwargs = {"model": model_name, "messages": [{"role": "user", "content": prompt}], "temperature": 0.8}
+            kwargs = {"model": model_name, "messages": [{"role": "user", "content": prompt}], "temperature": 0.75}
             if use_json:
                 kwargs["response_format"] = {"type": "json_object"}
             resp = client.chat.completions.create(**kwargs)
             data = _extract_json_payload(resp.choices[0].message.content)
             raw = data.get("topics") or []
             if isinstance(raw, list) and raw:
-                return [str(t).strip() for t in raw if str(t).strip() and str(t).strip().lower() not in avoid][:needed]
+                cleaned = [str(t).strip() for t in raw if str(t).strip() and str(t).strip().lower() not in avoid]
+                if cleaned:
+                    return cleaned[:needed]
         except Exception:
             continue
     return [
-        "Uttarakhand ke 5 Sabse Rahasyamayi Treks",
-        "Space ka Sabse Bada Black Hole Rahasya",
-        "Mahabharat ka Sabse Anokha Shrap",
-        "AI kaise badal raha hai hamari duniya",
-        "Bharat ke 5 Sabse Prachin Mandir",
-        "Samudra ki Gahrai ka Anjana Sach",
+        "कैलाश पर्वत और भगवान शिव का अनसुलझा रहस्य",
+        "कामाख्या मंदिर और तंत्र साधना का गुप्त विज्ञान",
+        "पद्मनाभस्वामी मंदिर के सातवें दरवाजे का रहस्य",
+        "शनि और राहु की युति का ज्योतिषीय प्रभाव",
+        "महाभारत के अश्वत्थामा के अमर होने का सच",
+        "प्राचीन भारतीय वास्तु शास्त्र के 5 गुप्त नियम",
     ][:needed]
 
 
@@ -101,28 +110,51 @@ def fetch_trending_topics(
     language: str = "Hindi",
     api_key: str = "",
 ) -> List[str]:
-    """Fetch fresh, non-duplicate trending topics from Google Trends / News RSS + AI fallback."""
+    """
+    Fetch current India trends as context and curate fresh, non-duplicate topics
+    strictly in Mythology, Astrology, Ancient History, Temples, Tantra & Secrets.
+    """
     used = load_published_topics()
-    candidates: List[str] = []
+    news_hints: List[str] = []
 
     for rss_url in [
         f"https://trends.google.com/trending/rss?geo={geo}",
         f"https://news.google.com/rss?hl=hi&gl={geo}&ceid={geo}:hi",
     ]:
         for t in _fetch_rss_titles(rss_url, limit=25):
-            # Keep only Latin (English/Hinglish) or Devanagari (Hindi) topics; skip regional scripts
             has_valid_script = bool(re.search(r"[A-Za-z0-9\u0900-\u097F]", t))
             has_other_indic = bool(re.search(r"[\u0980-\u0D7F]", t))
-            if has_valid_script and not has_other_indic and t.lower() not in used and t not in candidates:
-                candidates.append(t)
+            if has_valid_script and not has_other_indic and t not in news_hints:
+                news_hints.append(t)
 
-    if len(candidates) < count:
-        extra = _brainstorm_trending_topics(count - len(candidates) + 2, used | {c.lower() for c in candidates}, language, api_key)
-        for t in extra:
-            if t.lower() not in used and t not in candidates:
-                candidates.append(t)
+    return _brainstorm_trending_topics(count, used, language, api_key, news_hints=news_hints)[:count]
 
-    return candidates[:count]
+
+def select_best_agent_for_topic(topic: str, scenes: List[dict], last_agent_label: str = "") -> str:
+    """
+    Choose the single best storytelling voice persona for the topic (no random selection,
+    never whispering/ASMR, and avoids repeating the exact same agent back-to-back).
+    """
+    text = (topic + " " + " ".join((s.get("script_text") or "") for s in scenes[:2])).lower()
+    agents = [a["label"] for a in config.STORYTELLING_AGENTS]
+    # 0: Midnight RJ Male (Charon) - Tantra, Mystery, Dark Secrets
+    # 1: Documentary Male (Fenrir) - Ancient History, Temples, Epics
+    # 2: Soft Warm Female (Aoede) - Devotional, Mythology, Emotional Stories
+    # 3: Expressive Host Female (Kore) - Astrology, Vastu, Facts, Secrets
+
+    if any(k in text for k in ("तंत्र", "तांत्रिक", "गुप्त", "रहस्य", "tantra", "secret", "mystery", "horror", "ghost", "अघोर")):
+        preferred_order = [agents[0], agents[1], agents[3], agents[2]]
+    elif any(k in text for k in ("ज्योतिष", "राशि", "शनि", "राहु", "वास्तु", "कुंडली", "astrology", "zodiac", "vastu", "planet", "graha")):
+        preferred_order = [agents[3], agents[1], agents[0], agents[2]]
+    elif any(k in text for k in ("प्रेम", "भक्ति", "राधा", "कृष्ण", "देवी", "कथा", "maa", "devi", "bhakti", "radha", "krishna")):
+        preferred_order = [agents[2], agents[3], agents[0], agents[1]]
+    else:  # Ancient temples, history, Mahabharat/Ramayan epics
+        preferred_order = [agents[1], agents[0], agents[3], agents[2]]
+
+    for candidate in preferred_order:
+        if candidate != last_agent_label:
+            return candidate
+    return preferred_order[0]
 
 
 def generate_youtube_seo_metadata(

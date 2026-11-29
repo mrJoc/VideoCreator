@@ -193,6 +193,7 @@ def assemble_video(
     bgm_mood: str = "Auto-Detect from Script",
     bgm_volume: float = 0.30,
     uploaded_bgm_path: str = None,
+    cover_image_path: str = None,
 ) -> str:
     """
     Match each visual clip's duration to its corresponding voiceover clip,
@@ -260,6 +261,14 @@ def assemble_video(
             scene_clips.append(v_clip)
 
         final_clip = concatenate_videoclips(scene_clips, method="compose", padding=-0.4 if len(scene_clips) > 1 else 0)
+        if cover_image_path and os.path.exists(cover_image_path):
+            try:
+                cover_img = Image.open(cover_image_path).convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
+                cover_clip = _set_clip_duration(ImageClip(np.array(cover_img)), 0.35)
+                scene_clips.insert(0, cover_clip)
+                final_clip = concatenate_videoclips([cover_clip, final_clip], method="compose")
+            except Exception:
+                pass
         voice_dur = float(final_clip.duration or total_duration)
         outro_path = get_outro_music_track()
         outro_tail_sec = 3.0 if outro_path else 0.0

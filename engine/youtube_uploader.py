@@ -92,19 +92,29 @@ def upload_video_to_youtube(
 
     video_id = response["id"]
     thumb_attached = False
+    thumb_error = ""
     if thumbnail_path and os.path.exists(thumbnail_path):
         try:
+            # YouTube requires thumbnail <= 2 MB
+            from PIL import Image
+            thumb_to_upload = thumbnail_path
+            if os.path.getsize(thumbnail_path) > 1_900_000:
+                compressed_thumb = os.path.join(os.path.dirname(thumbnail_path), "_yt_thumb_2mb.jpg")
+                Image.open(thumbnail_path).convert("RGB").save(compressed_thumb, "JPEG", quality=85, optimize=True)
+                thumb_to_upload = compressed_thumb
             youtube.thumbnails().set(
                 videoId=video_id,
-                media_body=MediaFileUpload(thumbnail_path),
+                media_body=MediaFileUpload(thumb_to_upload, mimetype="image/jpeg"),
             ).execute()
             thumb_attached = True
-        except Exception:
+        except Exception as exc:
             thumb_attached = False
+            thumb_error = str(exc)
 
     return {
         "video_id": video_id,
         "url": f"https://www.youtube.com/watch?v={video_id}",
         "privacy": privacy_status or "private",
         "thumbnail_attached": str(thumb_attached),
+        "thumbnail_error": thumb_error,
     }
